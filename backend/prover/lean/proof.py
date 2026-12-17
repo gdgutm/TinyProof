@@ -75,6 +75,7 @@ class Proof(object):
             # all proof lines are invalid
             return []
         
+        ast_tactics = result['ast'].get('tactics') or []  # the AST can be missing when Lean fails early
         code_lines = partial_code.split('\n')
         pos_last, segments = _prefix_len, []
         for line_idx in range(len(code_lines)):
@@ -97,13 +98,13 @@ class Proof(object):
                 line_endPos = self._line_offset[line_idx] + len(code_lines[line_idx])
 
                 pos_min, goal = 1e9, None
-                for tactic_info in result['ast']['tactics']:
+                for tactic_info in ast_tactics:
                     pos, endPos = tactic_info['pos'], tactic_info['endPos']
                     if line_lastChar <= endPos and endPos <= line_endPos and pos < pos_min:
                         pos_min = pos
                         goal = tactic_info['stateAfter']
                 if goal is not None:
-                    for tactic_info in result['ast']['tactics']:
+                    for tactic_info in ast_tactics:
                         pos, endPos = tactic_info['pos'], tactic_info['endPos']
                         if pos_last < endPos and endPos <= line_endPos and pos < pos_min:
                             pos_min = pos

@@ -10,13 +10,14 @@ from prover.utils import get_datetime, load_config, load_jsonl_objects
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", type=str)
-    parser.add_argument("--log_dir", type=str)
+    parser.add_argument("--log_dir", type=str, nargs='+', help="one or more runs to compare")
+    parser.add_argument("--data", type=str, help="the --data file given to prover.launch, if any")
     args = parser.parse_args()
 
     cfg = load_config(args.config)
-    dataset = load_jsonl_objects(cfg.data_path)
+    dataset = load_jsonl_objects(args.data or cfg.data_path)
     log_dir_dict = {
-        os.path.basename(args.log_dir): args.log_dir,
+        os.path.basename(os.path.normpath(log_dir)): log_dir for log_dir in args.log_dir
     }
 
     for data in dataset:

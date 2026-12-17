@@ -1,0 +1,13 @@
+# The prover and its tests. The web backend's mock mode only needs requirements.txt.
+accelerate
+bitsandbytes; platform_system == "Linux"
+certifi
+easydict
+numpy
+pandas
+pytest
+pytz
+tabulate
+termcolor
+torch
+transformers>=4.40,<5

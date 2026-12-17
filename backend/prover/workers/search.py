@@ -1,14 +1,12 @@
 import os
 import time
 import copy
-import json
 import pickle
 from pathlib import Path
 
-import torch
-import torch.multiprocessing as mp
-import numpy as np
+import multiprocessing as mp
 
+from prover.lean.strict import build_strict_code, judge
 from prover.utils import AttrDict, get_datetime
 
 
@@ -68,7 +66,7 @@ class SearchProcess(mp.Process):
                 candidate = self._post_process(data, sample)
                 candidate_list.append(candidate)
                 info_list.append(copy.deepcopy(info))
-                request_id = self.scheduler.verifier_submit_request(candidate['statement_proposal'])
+                request_id = self.scheduler.verifier_submit_request(build_strict_code(data, sample))
                 request_id_list.append(request_id)
             sample_timecost = time.time() - sample_start_time
 
@@ -76,6 +74,10 @@ class SearchProcess(mp.Process):
             verification_start_wait_time = time.time()
             result_list = self.scheduler.verifier_get_all_request_outputs(request_id_list)
             verification_timecost = time.time() - verification_start_wait_time
+
+            # only proofs that pass the strict check count as successes
+            for candidate, result in zip(candidate_list, result_list):
+                result['complete'], result['strict_reason'] = judge(data, candidate['proof_code'], result)
 
             success_count = sum([int(result['complete']) for result in result_list])
             self.process_print('Success: {} / {}    Generation: {:.2f} secs    Verfication: {:.2f} secs'.format(

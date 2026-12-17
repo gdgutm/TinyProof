@@ -3,26 +3,52 @@ import time
 import json
 import ctypes
 import resource
+import signal
+import subprocess
 import tempfile
 import traceback
-import threading
-import subprocess
 import multiprocessing as mp
-from pprint import pprint
-
-import numpy as np
+from pathlib import Path
 
 from prover.lean.ast_parser import lean4_parser
 from prover.workers import ProcessScheduler
 from prover.utils import AttrDict
 
 
-HOME_DIR = os.path.expanduser('~')
-DEFAULT_LAKE_PATH = f'{HOME_DIR}/.elan/bin/lake'
-DEFAULT_LEAN_WORKSPACE = 'mathlib4/'
+# scripts/setup_lean.sh creates this layout. Mathlib is the official checkout, so its prebuilt
+# cache applies; the REPL fork (needed for `ast` output) is built next to it.
+LEAN_DIR = Path(os.environ.get('TINYPROOF_LEAN_DIR', Path(__file__).parents[2] / 'lean')).resolve()
+LAKE_PATH = Path.home() / '.elan' / 'bin' / 'lake'
+DEFAULT_LEAN_WORKSPACE = str(LEAN_DIR / 'mathlib4')
+REPL_PATH = LEAN_DIR / 'repl' / '.lake' / 'build' / 'bin' / 'repl'
+DEFAULT_REPL_COMMAND = [str(LAKE_PATH), 'env', str(REPL_PATH)]
 
 
-def verify_lean4_file(code, lake_path=DEFAULT_LAKE_PATH, lean_workspace=DEFAULT_LEAN_WORKSPACE, last_env=None, verbose=False, timeout=300, allTactics=False, ast=False, premises=False, tactics=False):
+def check_lean_setup():
+    """Fail early: without this, a missing Lean install looks like every proof being wrong."""
+    missing = [str(p) for p in (LAKE_PATH, Path(DEFAULT_LEAN_WORKSPACE), REPL_PATH) if not p.exists()]
+    if missing:
+        raise RuntimeError('Lean is not set up (run scripts/setup_lean.sh). Missing: ' + ', '.join(missing))
+
+
+def run_repl(command, stdin, cwd, timeout):
+    """Run the REPL in its own process group, so a timeout kills Lean and not just `lake`."""
+    process = subprocess.Popen(
+        command, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, encoding='utf-8', cwd=cwd, start_new_session=True,
+    )
+    try:
+        return process.communicate(timeout=timeout)
+    except BaseException:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.communicate()
+        raise
+
+
+def verify_lean4_file(code, repl_command=DEFAULT_REPL_COMMAND, lean_workspace=DEFAULT_LEAN_WORKSPACE, last_env=None, verbose=False, timeout=300, allTactics=False, ast=False, premises=False, tactics=False):
     command = dict(cmd=code, allTactics=allTactics, ast=ast, tactics=tactics, premises=premises)
     if last_env is not None:
         command.update(env=last_env)
@@ -35,8 +61,10 @@ def verify_lean4_file(code, lake_path=DEFAULT_LAKE_PATH, lean_workspace=DEFAULT_
         with tempfile.TemporaryFile(mode='w+', encoding='utf-8') as temp_file:
             temp_file.write(message_str + "\r\n\r\n")
             temp_file.seek(0)
-            outputs = subprocess.run([lake_path, "exe", 'repl'], stdin=temp_file, capture_output=True, text=True, cwd=lean_workspace, timeout=timeout)
-        result = json.loads(outputs.stdout)
+            stdout, system_messages = run_repl(repl_command, temp_file, lean_workspace, timeout)
+        result = json.loads(stdout)
+        if 'env' not in result:  # a REPL error has no `messages`, so it would otherwise count as a pass
+            raise RuntimeError(f'REPL error: {stdout.strip()}')
         ast_results = lean4_parser(code, result['ast']) if 'ast' in result and result['ast'] else {}
         result = {
             "sorries" : result.get('sorries', []), 
@@ -51,7 +79,7 @@ def verify_lean4_file(code, lake_path=DEFAULT_LAKE_PATH, lean_workspace=DEFAULT_
         }
         result['pass'] = not result['errors']
         result['complete'] = result['pass'] and not result['sorries'] and not any("declaration uses 'sorry'" in warning['data'] or 'failed' in warning['data'] for warning in result['warnings'])
-    except:
+    except Exception:
         result = {
             "pass": False,
             "complete": False,
@@ -91,6 +119,7 @@ class Lean4ServerProcess(mp.Process):
                     task = dict(code=task)
                 if 'timeout' not in task:
                     task['timeout'] = self.timeout
+                task = {**self.extra_args.get('repl_args', {}), **task}
                 result = verify_lean4_file(**task)
                 if len(result['system_messages']) > 0:
                     retry_start_time = time.time()
@@ -107,9 +136,11 @@ class Lean4ServerProcess(mp.Process):
 
 
 class Lean4ServerScheduler(ProcessScheduler):
-    def __init__(self, max_concurrent_requests=64, timeout=300, memory_limit=-1, name='verifier'):
+    def __init__(self, max_concurrent_requests=64, timeout=300, memory_limit=-1, name='verifier', repl_args=None):
+        if repl_args is None:
+            check_lean_setup()
         super().__init__(batch_size=1, name=name)
-        
+
         self.processes = [
             Lean4ServerProcess(
                 idx=idx,
@@ -119,6 +150,7 @@ class Lean4ServerScheduler(ProcessScheduler):
                 extra_args=AttrDict(
                     timeout=timeout,
                     memory_limit=memory_limit,
+                    repl_args=repl_args or {},
                 )
             )
             for idx in range(max_concurrent_requests)
@@ -127,30 +159,12 @@ class Lean4ServerScheduler(ProcessScheduler):
             p.start()
         print(f'Complete launching {len(self.processes)} LeanServerProcesses')
 
-        self.timeout = timeout
-        self._running_monitor = mp.Value(ctypes.c_bool, True)
-        self._last_complete_count = mp.Value(ctypes.c_int, 0)
-        self._monitor_process = mp.Process(target=self._monitor)
-        self._monitor_process.start()
-    
-    def _monitor(self):
-        while self._running_monitor.value:
-            time.sleep(1.0)
-            subprocess.run(['killall', 'repl', f'--older-than={int(self.timeout) + 10}s'], capture_output=True)
-    
+    def __getstate__(self):
+        return {k: v for k, v in super().__getstate__().items() if k != 'processes'}
+
     def close(self):
         super().close()
         for p in self.processes:
             p.join()
-        self._running_monitor.value = False
-        self._monitor_process.join()
         print(f'All {len(self.processes)} LeanServerProcesses stopped')
 
-
-if __name__ == '__main__':
-    code = open('mathlib4/.lake/packages/REPL/test/aime_1983_p9.code.in').read()
-    lean4_scheduler = Lean4ServerScheduler(max_concurrent_requests=1, timeout=300, memory_limit=10, name='verifier')
-    request_id_list = lean4_scheduler.submit_all_request([dict(code=code, ast=True, tactics=True)])
-    outputs_list = lean4_scheduler.get_all_request_outputs(request_id_list)
-    lean4_scheduler.close()
-    pprint(outputs_list)

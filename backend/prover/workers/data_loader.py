@@ -1,8 +1,7 @@
 import os
 import copy
 
-import torch
-import torch.multiprocessing as mp
+import multiprocessing as mp
 
 from prover.utils import load_jsonl_objects
 
@@ -38,6 +37,10 @@ class DataLoader(object):
                 todo_count += 1
         print('Number of TODO Problems: {}'.format(self.queue.qsize()))
     
+    def __getstate__(self):
+        # Sent to child processes: they need the shared proxies, not the parent's manager.
+        return {k: v for k, v in self.__dict__.items() if k not in ('manager',)}
+
     def size(self):
         return self.queue.qsize()
     

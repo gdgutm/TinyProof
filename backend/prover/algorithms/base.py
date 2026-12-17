@@ -1,7 +1,6 @@
 import os
 
 import numpy as np
-from transformers import AutoTokenizer
 
 from prover.utils import get_datetime, load_jsonl_objects, MODEL_FORMAT
 
@@ -10,7 +9,10 @@ class SamplingAlgorithmBase(object):
     def __init__(self, scheduler, tokenizer_path, process_print, cfg, **kwargs):
         os.environ['TOKENIZERS_PARALLELISM'] = 'false'
         self.scheduler = scheduler
-        self.tokenizer = AutoTokenizer.from_pretrained(tokenizer_path)
+        self.tokenizer = None
+        if tokenizer_path is not None:
+            from transformers import AutoTokenizer
+            self.tokenizer = AutoTokenizer.from_pretrained(tokenizer_path)
         self.process_print = process_print
         self.cfg = cfg
 
@@ -34,6 +36,8 @@ class SamplingAlgorithmBase(object):
         )
     
     def _encode_length(self, code):
+        if self.tokenizer is None:  # scripted generator (tests): no model, so count words
+            return len(code.split())
         return len(self.tokenizer.encode(code))
     
     def _preprocess_data(self, input_data):

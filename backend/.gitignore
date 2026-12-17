@@ -5,3 +5,9 @@ __pycache__
 *.pyd
 *.pyw
 *.pyz
+
+# prover: created by scripts/, too large or not ours to commit
+/lean/
+/logs/
+/datasets/minif2f*.jsonl
+.pytest_cache

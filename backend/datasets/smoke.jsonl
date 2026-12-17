@@ -1,0 +1,2 @@
+{"name": "smoke_true", "split": "smoke", "formal_statement": "theorem smoke_true : 2 + 2 = 4 := by\n"}
+{"name": "smoke_false", "split": "smoke", "formal_statement": "theorem smoke_false : 2 + 2 = 5 := by\n"}

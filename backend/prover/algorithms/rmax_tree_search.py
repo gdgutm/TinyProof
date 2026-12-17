@@ -164,7 +164,9 @@ class RMaxTS(SamplingAlgorithmBase):
         # compile the root node with `sorry`
         self.proof_summarizer = ProofSummarizer(data=data, scheduler=self.scheduler)
         root_sorry = self.proof_summarizer.analyze('  sorry', require_verification=True)
-        assert root_sorry.result['pass'], "Cannot parse a `sorry` tactic on root."
+        if not root_sorry.result['pass']:
+            raise RuntimeError('Lean rejected the theorem statement itself: {}'.format(
+                root_sorry.result.get('errors') or root_sorry.result.get('system_errors')))
         self.root_goal = root_sorry.result['sorries'][-1]['goal']
 
         # other initialization
